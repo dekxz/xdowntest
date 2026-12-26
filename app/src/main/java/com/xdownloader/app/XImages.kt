@@ -12,8 +12,8 @@ import kotlin.math.floor
 
 /**
  * Android replacement for gallery-dl's image mode for X posts.
- * Two public endpoints are tried in order (X's syndication endpoint, then the fxtwitter JSON API).
- * Neither needs a login, so sensitive/age-restricted or protected posts may not be available.
+ * Public endpoints are tried in order (FxTwitter, VxTwitter, then X's syndication endpoint).
+ * None needs a login, so sensitive/age-restricted or protected posts may not be available.
  */
 class XImages {
 
@@ -32,8 +32,10 @@ class XImages {
         val user = Utils.extractUsername(url) ?: "i"
         val errors = mutableListOf<String>()
 
+        // X's syndication endpoint has answered 403 since December 2026, so it is tried last.
+        try { return@withContext viaFxTwitter(id) } catch (e: Exception) { errors += "fxtwitter: ${e.message}" }
+        try { return@withContext viaVxTwitter(user, id) } catch (e: Exception) { errors += "vxtwitter: ${e.message}" }
         try { return@withContext viaSyndication(id) } catch (e: Exception) { errors += "syndication: ${e.message}" }
-        try { return@withContext viaFxTwitter(user, id) } catch (e: Exception) { errors += "fxtwitter: ${e.message}" }
 
         error("ERROR: could not get images.\n" + errors.joinToString("\n"))
     }
@@ -54,6 +56,9 @@ class XImages {
         return sb.toString().replace(Regex("(0+|\\.)"), "")
     }
 
+    /** FxTwitter requires a User-Agent that identifies the calling app. */
+    private val apiAgent = "XDownloader-Android/1.0"
+
     private fun original(url: String): String {
         val base = url.substringBefore('?').substringBeforeLast(':').let {
             // strip an old-style ":large" suffix only if it follows the file extension
@@ -62,8 +67,8 @@ class XImages {
         return "$base?format=jpg&name=orig"
     }
 
-    private fun get(url: String): String {
-        val req = Request.Builder().url(url).header("User-Agent", userAgent).header("Accept", "application/json").build()
+    private fun get(url: String, agent: String = apiAgent): String {
+        val req = Request.Builder().url(url).header("User-Agent", agent).header("Accept", "application/json").build()
         client.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) error("HTTP ${resp.code} ${body.take(120).replace('\n', ' ')}")
@@ -72,7 +77,7 @@ class XImages {
     }
 
     private fun viaSyndication(id: String): List<ImageItem> {
-        val json = JSONObject(get("https://cdn.syndication.twimg.com/tweet-result?id=$id&lang=en&token=${syndicationToken(id)}"))
+        val json = JSONObject(get("https://cdn.syndication.twimg.com/tweet-result?id=$id&lang=en&token=${syndicationToken(id)}", userAgent))
         val user = json.optJSONObject("user")?.optString("screen_name").orEmpty().ifEmpty { "x" }
         val text = json.optString("text")
         val photos = json.optJSONArray("photos") ?: error("no photos in this post")
@@ -85,16 +90,30 @@ class XImages {
         return list
     }
 
-    private fun viaFxTwitter(user: String, id: String): List<ImageItem> {
-        val tweet = JSONObject(get("https://api.fxtwitter.com/$user/status/$id")).optJSONObject("tweet")
-            ?: error("no tweet in response")
-        val author = tweet.optJSONObject("author")?.optString("screen_name").orEmpty().ifEmpty { user }
-        val text = tweet.optString("text")
-        val photos = tweet.optJSONObject("media")?.optJSONArray("photos") ?: error("no photos in this post")
+    private fun viaFxTwitter(id: String): List<ImageItem> {
+        val post = JSONObject(get("https://api.fxtwitter.com/2/status/$id")).optJSONObject("status")
+            ?: error("no post in response")
+        val author = post.optJSONObject("author")?.optString("screen_name").orEmpty().ifEmpty { "x" }
+        val photos = post.optJSONObject("media")?.optJSONArray("photos") ?: error("no photos in this post")
         val list = mutableListOf<ImageItem>()
         for (i in 0 until photos.length()) {
             photos.getJSONObject(i).optString("url").takeIf { it.isNotEmpty() }
-                ?.let { list += ImageItem(original(it), author, text, id) }
+                ?.let { list += ImageItem(original(it), author, post.optString("text"), id) }
+        }
+        if (list.isEmpty()) error("no photos in this post")
+        return list
+    }
+
+    private fun viaVxTwitter(user: String, id: String): List<ImageItem> {
+        val post = JSONObject(get("https://api.vxtwitter.com/$user/status/$id"))
+        val author = post.optString("user_screen_name").ifEmpty { user }
+        val media = post.optJSONArray("media_extended") ?: error("no photos in this post")
+        val list = mutableListOf<ImageItem>()
+        for (i in 0 until media.length()) {
+            val item = media.getJSONObject(i)
+            if (item.optString("type") != "image") continue
+            item.optString("url").takeIf { it.isNotEmpty() }
+                ?.let { list += ImageItem(original(it), author, post.optString("text"), id) }
         }
         if (list.isEmpty()) error("no photos in this post")
         return list

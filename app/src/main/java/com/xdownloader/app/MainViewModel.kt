@@ -1,6 +1,7 @@
 package com.xdownloader.app
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -218,7 +219,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         launchJob {
             // history read happens off the main thread; contains() never throws
             if (withContext(Dispatchers.IO) { history.contains(u, ident) }) {
-                show("Already Downloaded", "This URL has already been downloaded with the selected quality/format ($ident).")
+                show("Already Downloaded", "This post is already in your history file (selected quality/format: $ident).")
                 downloading.value = false
                 return@launchJob
             }
@@ -399,13 +400,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---- yt-dlp update (the X extractor breaks often) ----
     fun updateYtDlp() {
         if (busy.value) return
-        logText.value = "--- Updating yt-dlp... ---"
+        logText.value = ""
+        log("--- Updating yt-dlp... ---")
         launchJob {
             try {
-                val status = withContext(Dispatchers.IO) { YoutubeDL.getInstance().updateYoutubeDL(ctx) }
-                log("Update result: $status")
+                val version = withContext(Dispatchers.IO) {
+                    // The library skips the download when a saved tag matches the latest release, even if
+                    // the file on disk is older. Forget the tag so the file is always fetched again.
+                    ctx.getSharedPreferences("youtubedl-android", Context.MODE_PRIVATE)
+                        .edit().remove("dlpVersion").commit()
+                    YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE)
+                    // ask yt-dlp itself, which also proves the new file runs
+                    val req = YoutubeDLRequest(emptyList<String>())
+                    req.addOption("--version")
+                    YoutubeDL.getInstance().execute(req).out.trim()
+                }
+                log("yt-dlp version now: $version")
+                show("yt-dlp", "Update finished. Version now: $version")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 log("ERROR: ${e.message}")
+                show("yt-dlp update failed", "See the log for details.")
             }
         }
     }

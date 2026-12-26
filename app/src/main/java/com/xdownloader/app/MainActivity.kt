@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
         val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
         if (text != null && text != lastClipboard) {
             lastClipboard = text
-            Utils.findXUrl(text)?.let { vm.setUrl(text.trim()) }
+            Utils.findXUrl(text)?.let { vm.setUrl(it) }
         }
     }
 

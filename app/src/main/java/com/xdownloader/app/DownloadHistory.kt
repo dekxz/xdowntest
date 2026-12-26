@@ -83,9 +83,8 @@ class DownloadHistory(private val context: Context) {
 
     @Synchronized
     fun contains(url: String, identifier: String): Boolean {
-        val entry = "$url|$identifier"
         return try {
-            allLogs().any { uri -> readText(uri).lines().any { it.trim() == entry } }
+            allLogs().any { uri -> readText(uri).lines().any { HistoryMatch.matches(it, url, identifier) } }
         } catch (_: Exception) {
             false
         }
